@@ -37,6 +37,7 @@ token from the `KUAYLE_TOKEN` environment variable.
 | `list_members` | `members:read` | Workspace members |
 | `list_issues`, `get_issue` | `issues:read` | Search and filter issues; one issue by identifier |
 | `list_comments` | `comments:read` | Comments of an issue |
+| `upload_attachment` | `issue:create` | Upload one file to a team |
 | `create_issue`, `add_comment` | `issue:create` | New issue; new comment |
 | `update_issue` | `issue:update` | Status, assignees, priority, labels, cycle, project, due date, title, description |
 | `search_wiki_pages`, `get_wiki_page` | `wiki:read` | Pages of a team or project wiki, by title or content |
@@ -45,9 +46,23 @@ token from the `KUAYLE_TOKEN` environment variable.
 Resources: `kuayle://issue/{identifier}` (for example `kuayle://issue/KUA-12`) and
 `kuayle://wiki/{team|project}/{scope_id}/{page_id}`.
 
-`create_issue`, `add_comment`, `create_project` and `create_wiki_page` are not
+`upload_attachment`, `create_issue`, `add_comment`, `create_project` and `create_wiki_page` are not
 idempotent: a client that retries one creates another record. `update_wiki_page` needs
 the version read with `get_wiki_page` and is rejected if the page changed since.
+
+## Attach a file
+
+Call `upload_attachment` with the target issue’s `team_id`, a `filename` such as
+`proof.png` and `content_base64` (standard base64 without a data URL prefix).
+The complete JSON-RPC request must fit in 2 MiB, so the file must be smaller
+than 1.5 MiB. For larger files, use the web uploader.
+
+The result includes `asset_id`, `url`, `filename`, `content_type`, `html` and
+`markdown`. Uploading alone does not change an issue. Include the returned
+`html` in the HTML body of `add_comment` or the HTML description of
+`create_issue` or `update_issue`. Images appear inline and other files appear
+as links. Use `markdown` in clients that render relative asset URLs. Access
+to the file still requires team access.
 
 ## Authorization
 

@@ -177,7 +177,13 @@ func (s *Server) callTool(r *http.Request, params json.RawMessage) (any, *rpcErr
 
 	var query url.Values
 	var body []byte
-	if selected.Method == http.MethodGet {
+	contentType := "application/json"
+	if selected.Name == "upload_attachment" {
+		body, contentType, query, problem = uploadBody(args)
+		if problem != "" {
+			return toolError(problem), nil
+		}
+	} else if selected.Method == http.MethodGet {
 		query = url.Values{}
 		for name, raw := range args {
 			var text string
@@ -189,7 +195,10 @@ func (s *Server) callTool(r *http.Request, params json.RawMessage) (any, *rpcErr
 	} else {
 		body, _ = json.Marshal(args)
 	}
-	status, payload := s.call(r, selected.Method, path, query, body)
+	status, payload := s.call(r, selected.Method, path, query, contentType, body)
+	if selected.Name == "upload_attachment" && status == http.StatusOK {
+		payload = withAttachmentLinks(payload)
+	}
 	return map[string]any{"content": []map[string]any{{"type": "text", "text": string(payload)}}, "isError": status >= 400}, nil
 }
 
@@ -223,7 +232,7 @@ func (s *Server) readResource(r *http.Request, params json.RawMessage) (any, *rp
 		if problem != "" {
 			return nil, invalidParams("%s", problem)
 		}
-		status, payload := s.call(r, http.MethodGet, path, nil, nil)
+		status, payload := s.call(r, http.MethodGet, path, nil, "", nil)
 		switch {
 		case status == http.StatusNotFound:
 			return nil, &rpcError{Code: codeResourceNotFound, Message: "Resource not found: " + read.URI}
@@ -272,7 +281,7 @@ func (s *Server) route(r *http.Request, template string, workspaceScoped bool, a
 // onlyWorkspace is the workspace of a call that names none: the single one
 // the token can reach.
 func (s *Server) onlyWorkspace(r *http.Request) (slug, problem string) {
-	status, payload := s.call(r, http.MethodGet, "/api/workspaces", nil, nil)
+	status, payload := s.call(r, http.MethodGet, "/api/workspaces", nil, "", nil)
 	var workspaces []struct {
 		Slug string `json:"slug"`
 	}
@@ -284,7 +293,7 @@ func (s *Server) onlyWorkspace(r *http.Request) (slug, problem string) {
 
 // call performs one API request as the MCP caller: same token, same client
 // address, through the full middleware chain of the route.
-func (s *Server) call(r *http.Request, method, path string, query url.Values, body []byte) (int, []byte) {
+func (s *Server) call(r *http.Request, method, path string, query url.Values, contentType string, body []byte) (int, []byte) {
 	sub := r.Clone(r.Context())
 	sub.Method = method
 	sub.URL = &url.URL{Path: path, RawQuery: query.Encode()}
@@ -298,7 +307,7 @@ func (s *Server) call(r *http.Request, method, path string, query url.Values, bo
 	sub.Body = http.NoBody
 	sub.ContentLength = int64(len(body))
 	if body != nil {
-		sub.Header.Set("Content-Type", "application/json")
+		sub.Header.Set("Content-Type", contentType)
 		sub.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	rec := &recorder{header: http.Header{}, status: http.StatusOK}

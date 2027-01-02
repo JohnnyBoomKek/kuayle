@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/kuayle/kuayle-backend/internal/repository"
 	"github.com/kuayle/kuayle-backend/internal/service"
 	jwtpkg "github.com/kuayle/kuayle-backend/pkg/jwt"
+	"github.com/kuayle/kuayle-backend/pkg/storage"
 	"github.com/labstack/echo/v5"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -86,7 +88,10 @@ func TestMCPToolsFollowTokenScopesAndTeamPrivacy(t *testing.T) {
 	notifications := service.NewNotificationService(repository.NewNotificationRepository(db))
 	issueService := service.NewIssueService(issues, teams, statuses, repository.NewIssueHistoryRepository(db), hub, notifications, projects)
 	commentService := service.NewCommentService(repository.NewCommentRepository(db), issues, hub, notifications)
+	store, err := storage.NewLocalBackend(t.TempDir(), "/uploads")
+	require.NoError(t, err)
 	handlers := &appHandlers{
+		upload:    handler.NewUploadHandler(store, repository.NewAssetRepository(db), issues, "test"),
 		workspace: handler.NewWorkspaceHandler(service.NewWorkspaceService(workspaces, users, hub)),
 		team:      handler.NewTeamHandler(service.NewTeamService(teams, statuses, hub)),
 		issue:     handler.NewIssueHandler(issueService, commentService, users, statuses, projects, repository.NewCycleRepository(db), service.NewIssueRelationService(repository.NewIssueRelationRepository(db), issues)),
@@ -200,6 +205,25 @@ func TestMCPToolsFollowTokenScopesAndTeamPrivacy(t *testing.T) {
 	require.NoError(t, db.Get(&count, `SELECT COUNT(*) FROM issues WHERE workspace_id=$1`, ws))
 	require.Zero(t, count)
 
+	// Uploads use the same token and private team checks as the web API.
+	upload := map[string]any{"team_id": team.ID, "filename": "proof.png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}
+	refused(ownerRead, "upload_attachment", upload, "FORBIDDEN")
+	refused(outsider, "upload_attachment", upload, "NOT_FOUND")
+	upload["workspace"] = uuid.NewString()
+	_, failed := tool(ownerWrite, "upload_attachment", upload)
+	require.True(t, failed)
+	delete(upload, "workspace")
+	upload["filename"] = "proof.txt"
+	refused(ownerWrite, "upload_attachment", upload, "Unsupported file type")
+	upload["filename"] = "proof.png"
+	var asset map[string]string
+	require.NoError(t, json.Unmarshal([]byte(ok(ownerWrite, "upload_attachment", upload)), &asset))
+	require.Equal(t, "/api/workspaces/"+ws.String()+"/assets/"+asset["asset_id"], asset["url"])
+	downloaded := api(http.MethodGet, "/assets/"+asset["asset_id"], "", http.StatusOK)
+	require.Equal(t, upload["content_base64"], base64.StdEncoding.EncodeToString(downloaded))
+	require.Equal(t, "![proof.png]("+asset["url"]+")", asset["markdown"])
+	require.Contains(t, asset["html"], `<img src="`+asset["url"]+`"`)
+
 	// Create and update act as the token's user and show in the issue history.
 	var issue struct {
 		ID         string `json:"id"`
@@ -208,8 +232,9 @@ func TestMCPToolsFollowTokenScopesAndTeamPrivacy(t *testing.T) {
 		Priority   int    `json:"priority"`
 		Status     string `json:"status"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(ok(ownerWrite, "create_issue", map[string]any{"title": "Confidential MCP issue", "team_id": team.ID, "description": "# Plan"})), &issue))
+	require.NoError(t, json.Unmarshal([]byte(ok(ownerWrite, "create_issue", map[string]any{"title": "Confidential MCP issue", "team_id": team.ID, "description": "<h1>Plan</h1>" + asset["html"]})), &issue))
 	require.Equal(t, "SEC-1", issue.Identifier)
+	require.Contains(t, ok(ownerRead, "get_issue", map[string]any{"identifier": "SEC-1"}), asset["url"])
 	require.Equal(t, owner.String(), issue.CreatorID)
 	require.NoError(t, json.Unmarshal([]byte(ok(ownerWrite, "update_issue", map[string]any{"identifier": "SEC-1", "priority": 1, "status": "in_progress", "assignee_ids": []string{owner.String()}, "due_date": "2030-01-31"})), &issue))
 	require.Equal(t, 1, issue.Priority)
@@ -261,7 +286,8 @@ func TestMCPToolsFollowTokenScopesAndTeamPrivacy(t *testing.T) {
 	refused(ownerWrite, "update_issue", map[string]any{"identifier": "SEC-1", "status_id": uuid.NewString()}, "BAD_REQUEST")
 	refused(ownerWrite, "create_issue", map[string]any{"team_id": team.ID}, "VALIDATION_ERROR")
 
-	ok(ownerWrite, "add_comment", map[string]any{"identifier": "SEC-1", "body": "Commented over MCP"})
+	ok(ownerWrite, "add_comment", map[string]any{"identifier": "SEC-1", "body": "<p>Commented over MCP</p>" + asset["html"]})
+	require.Contains(t, ok(ownerRead, "list_comments", map[string]any{"identifier": "SEC-1"}), asset["url"])
 	var author string
 	require.NoError(t, db.Get(&author, `SELECT user_id::text FROM comments WHERE issue_id=$1`, issue.ID))
 	require.Equal(t, owner.String(), author)

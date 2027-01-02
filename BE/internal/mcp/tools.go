@@ -8,7 +8,7 @@ import (
 
 // tool maps one MCP tool onto one route of the HTTP API. Arguments named in
 // Path fill the route; the others become the query string of a GET or the
-// JSON body of a write, unchanged, so the API validates them as it does for
+// JSON or multipart body of a write, so the API validates them as it does for
 // any other client.
 type tool struct {
 	Name        string
@@ -145,6 +145,16 @@ var tools = []tool{
 		Description: "Update an issue. Only the fields given change.",
 		Method:      http.MethodPatch, Path: "/issues/{identifier}",
 		Props: with([]prop{identifier, {Name: "title", Type: "string", Desc: "Issue title."}}, issueFields...),
+	},
+	{
+		Name:        "upload_attachment",
+		Description: "Upload a file to the issue's team. Use the returned html in a Kuayle issue description or comment to embed it. Each call creates a new asset.",
+		Method:      http.MethodPost, Path: "/upload",
+		Props: []prop{
+			{Name: "team_id", Type: "string", Desc: "ID of the issue's team.", Required: true},
+			{Name: "filename", Type: "string", Desc: "File name with extension, without a path.", Required: true},
+			{Name: "content_base64", Type: "string", Desc: "Standard base64 file contents without a data URL prefix. The entire JSON-RPC request must fit in 2 MiB.", Required: true},
+		},
 	},
 	{
 		Name:        "add_comment",

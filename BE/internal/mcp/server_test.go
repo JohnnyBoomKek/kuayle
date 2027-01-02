@@ -111,6 +111,9 @@ func TestInitializeAndToolList(t *testing.T) {
 		readOnly[tool.Name] = tool.Annotations.ReadOnlyHint
 		require.NotNil(t, tool.Annotations.DestructiveHint, "%s must state destructiveHint", tool.Name)
 		destructive[tool.Name] = *tool.Annotations.DestructiveHint
+		if tool.Name == "upload_attachment" {
+			require.ElementsMatch(t, []string{"team_id", "filename", "content_base64"}, tool.InputSchema.Required)
+		}
 		if tool.Name == "create_issue" {
 			require.ElementsMatch(t, []string{"title", "team_id"}, tool.InputSchema.Required)
 			require.Contains(t, tool.InputSchema.Properties, "workspace")
@@ -119,7 +122,7 @@ func TestInitializeAndToolList(t *testing.T) {
 	for _, name := range []string{"list_workspaces", "list_teams", "list_projects", "list_cycles", "list_labels", "list_statuses", "list_members", "list_issues", "get_issue", "list_comments", "search_wiki_pages", "get_wiki_page"} {
 		require.True(t, readOnly[name], "%s must be listed as read-only", name)
 	}
-	for _, name := range []string{"create_issue", "update_issue", "add_comment", "create_project", "create_wiki_page", "update_wiki_page"} {
+	for _, name := range []string{"create_issue", "update_issue", "add_comment", "upload_attachment", "create_project", "create_wiki_page", "update_wiki_page"} {
 		write, listed := readOnly[name]
 		require.True(t, listed && !write, "%s must be listed as a write tool", name)
 	}
@@ -267,4 +270,46 @@ func TestResources(t *testing.T) {
 		require.NotNil(t, read(api, uri).Error, uri)
 	}
 	require.Empty(t, api.requests)
+}
+
+func TestUploadAttachmentRejectsInvalidInputBeforeDispatch(t *testing.T) {
+	api := &fakeAPI{}
+	for _, args := range []string{
+		`{"filename":"proof.png","content_base64":"YQ=="}`,
+		`{"team_id":"t","filename":"../proof.png","content_base64":"YQ=="}`,
+		`{"team_id":"t","filename":"a\r\nb","content_base64":"YQ=="}`,
+		`{"team_id":"t","filename":"proof.png","content_base64":"!"}`,
+		`{"team_id":"t","filename":"proof.png","content_base64":""}`,
+	} {
+		out := call(t, api, "/mcp?workspace=acme", "upload_attachment", args)
+		require.Nil(t, out.Error)
+		require.True(t, out.Result.IsError, args)
+	}
+	rec, _ := post(t, api, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"upload_attachment","arguments":{"content_base64":"`+strings.Repeat("A", maxRequestBytes)+`"}}}`, false)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Empty(t, api.requests)
+}
+
+func TestUploadAttachmentFileLink(t *testing.T) {
+	api := &fakeAPI{response: `{"url":"/api/workspaces/acme/assets/id","filename":"A&B.txt","content_type":"text/plain","asset_id":"id"}`}
+	out := call(t, api, "/mcp?workspace=acme", "upload_attachment", `{"team_id":"t","filename":"A&B.txt","content_base64":"YWJj"}`)
+	require.Nil(t, out.Error)
+	require.False(t, out.Result.IsError)
+	require.Len(t, api.requests, 1)
+	req := api.requests[0]
+	require.Equal(t, "/api/workspaces/acme/upload?team_id=t", req.RequestURI)
+	require.Equal(t, "Bearer kuayle_pat_example", req.Header.Get("Authorization"))
+	require.Empty(t, req.Header.Get("Cookie"))
+	req.Body = io.NopCloser(strings.NewReader(api.bodies[0]))
+	file, header, err := req.FormFile("file")
+	require.NoError(t, err)
+	defer file.Close()
+	require.Equal(t, "A&B.txt", header.Filename)
+	data, err := io.ReadAll(file)
+	require.NoError(t, err)
+	require.Equal(t, "abc", string(data))
+	var asset map[string]string
+	require.NoError(t, json.Unmarshal([]byte(out.Result.Content[0].Text), &asset))
+	require.Equal(t, `<a href="/api/workspaces/acme/assets/id">A&amp;B.txt</a>`, asset["html"])
+	require.Equal(t, "[A_B.txt](/api/workspaces/acme/assets/id)", asset["markdown"])
 }
